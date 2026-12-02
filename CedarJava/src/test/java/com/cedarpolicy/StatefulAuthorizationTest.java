@@ -16,7 +16,9 @@
 
 package com.cedarpolicy;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Method;
@@ -28,10 +30,12 @@ import java.util.Set;
 import com.cedarpolicy.model.AuthorizationRequest;
 import com.cedarpolicy.model.AuthorizationResponse;
 import com.cedarpolicy.model.DetailedError;
+import com.cedarpolicy.model.EntityValidationRequest;
 import com.cedarpolicy.model.PartialAuthorizationRequest;
 import com.cedarpolicy.model.PartialAuthorizationResponse;
 import com.cedarpolicy.model.PartialAuthorizationSuccessResponse;
 import com.cedarpolicy.model.entity.Entity;
+import com.cedarpolicy.model.exception.BadRequestException;
 import com.cedarpolicy.model.policy.Policy;
 import com.cedarpolicy.model.policy.PolicySet;
 import com.cedarpolicy.model.schema.Schema;
@@ -44,9 +48,9 @@ import com.cedarpolicy.value.Value;
 import org.junit.jupiter.api.Test;
 
 /**
- * The stateful (cached) authorization paths must answer exactly as the stateless ones do: same decision, same residuals
- * and same errors, down to the cause chain, help text and source locations. Every test runs the same request against a
- * cached policy set and schema, and against uncached copies of them.
+ * The stateful (cached) authorization and entity validation paths must answer exactly as the stateless ones do:
+ * same decision, same residuals and same errors, down to the cause chain, help text and source locations. Every test
+ * runs the same request against a cached policy set and schema, and against uncached copies of them.
  */
 public class StatefulAuthorizationTest {
 
@@ -247,6 +251,45 @@ public class StatefulAuthorizationTest {
                     partialRequest().schema(cached.schema()).build(), cached.policies(), Set.of(user("t1")));
             assertEquals(PartialAuthorizationResponse.SuccessOrFailure.Success, response.type, response.toString());
         });
+    }
+
+    // --- Entity validation (issue #383) ---
+
+    private static Schema cachedSchema() throws Exception {
+        Schema schema = schema();
+        schema.cache();
+        return schema;
+    }
+
+    @Test
+    public void validateEntitiesAcceptsConformingEntitiesWithCachedSchema() throws Exception {
+        Schema cached = cachedSchema();
+        assertDoesNotThrow(() -> engine.validateEntities(
+                new EntityValidationRequest(cached, List.of(user("t1"), field("t1")))));
+    }
+
+    @Test
+    public void validateEntitiesErrorsMatchUncached() throws Exception {
+        Schema cached = cachedSchema();
+        List<Entity> entities = List.of(user("t1"), field(null));
+        BadRequestException stateful = assertThrows(BadRequestException.class,
+                () -> engine.validateEntities(new EntityValidationRequest(cached, entities)));
+        BadRequestException stateless = assertThrows(BadRequestException.class,
+                () -> engine.validateEntities(new EntityValidationRequest(schema(), entities)));
+        assertTrue(stateful.getErrors().get(0).contains("tenantId"), stateful.getErrors().toString());
+        assertEquals(stateless.getErrors(), stateful.getErrors());
+    }
+
+    @Test
+    public void validateEntitiesFallsBackWhenTheCacheEntryIsGone() throws Exception {
+        Schema cached = cachedSchema();
+        Method remove = Schema.class.getDeclaredMethod("removeCachedSchemaJni", String.class);
+        remove.setAccessible(true);
+        remove.invoke(null, cached.cacheKey().orElseThrow());
+        assertDoesNotThrow(() -> engine.validateEntities(
+                new EntityValidationRequest(cached, List.of(user("t1"), field("t1")))));
+        assertThrows(BadRequestException.class,
+                () -> engine.validateEntities(new EntityValidationRequest(cached, List.of(field(null)))));
     }
 
     // --- Helpers ---

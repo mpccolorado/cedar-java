@@ -221,7 +221,18 @@ public final class BasicAuthorizationEngine implements AuthorizationEngine {
 
     @Override
     public void validateEntities(EntityValidationRequest q) throws AuthException {
-        EntityValidationResponse entityValidationResponse = call("ValidateEntities", EntityValidationResponse.class, q);
+        EntityValidationResponse entityValidationResponse = null;
+        Optional<String> schemaKey = q.getSchema().cacheKey();
+        if (schemaKey.isPresent()) {
+            entityValidationResponse = call("StatefulValidateEntities", EntityValidationResponse.class,
+                    new StatefulEntityValidationRequest(schemaKey.get(), q.getEntities()));
+            if (cannotUseCache(entityValidationResponse)) {
+                entityValidationResponse = null;
+            }
+        }
+        if (entityValidationResponse == null) {
+            entityValidationResponse = call("ValidateEntities", EntityValidationResponse.class, q);
+        }
         if (!entityValidationResponse.success) {
             if (entityValidationResponse.isInternal) {
                 throw new InternalException(entityValidationResponse.errors.toArray(new String[0]));
@@ -229,6 +240,20 @@ public final class BasicAuthorizationEngine implements AuthorizationEngine {
                 throw new BadRequestException(entityValidationResponse.errors.toArray(new String[0]));
             }
         }
+    }
+
+    /**
+     * Whether a cached entity validation failed only because it could not use the cache, in which case the caller
+     * falls back to the uncached path. That is either a cache miss, or a native library older than this class (reachable
+     * through {@code CEDAR_JAVA_FFI_LIB}) that does not know the operation. Both are internal failures with one error.
+     */
+    private static boolean cannotUseCache(EntityValidationResponse response) {
+        if (response.success || !response.isInternal || response.errors == null || response.errors.size() != 1) {
+            return false;
+        }
+        String message = response.errors.get(0);
+        return CACHE_MISS.matcher(message).matches()
+                || message.equals("unsupported operation: StatefulValidateEntities");
     }
 
     private static <REQ, RESP> RESP call(String operation, Class<RESP> responseClass, REQ request)
@@ -371,6 +396,17 @@ public final class BasicAuthorizationEngine implements AuthorizationEngine {
             this.preparsedPolicySetId = keys.policySetId();
             this.preparsedSchemaName = keys.schemaName();
             this.validateRequest = request.enableRequestValidation;
+            this.entities = entities;
+        }
+    }
+
+    /** The cached counterpart of {@link EntityValidationRequest}: the schema's cache key in place of the schema. */
+    private static final class StatefulEntityValidationRequest {
+        @JsonProperty final String preparsedSchemaName;
+        @JsonProperty final List<Entity> entities;
+
+        StatefulEntityValidationRequest(String schemaName, List<Entity> entities) {
+            this.preparsedSchemaName = schemaName;
             this.entities = entities;
         }
     }

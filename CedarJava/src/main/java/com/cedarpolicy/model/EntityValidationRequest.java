@@ -54,6 +54,26 @@
      }
 
      /**
+      * Get the schema the entities are validated against.
+      *
+      * @return The schema.
+      */
+     @SuppressFBWarnings("EI_EXPOSE_REP")
+     public Schema getSchema() {
+         return schema;
+     }
+
+     /**
+      * Get the entities to validate.
+      *
+      * @return The entities.
+      */
+     @SuppressFBWarnings("EI_EXPOSE_REP")
+     public List<Entity> getEntities() {
+         return entities;
+     }
+
+     /**
       * Test equality.
       */
      @Override

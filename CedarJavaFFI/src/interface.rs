@@ -13,9 +13,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-use crate::stateful::json_stateful_is_authorized;
 #[cfg(feature = "partial-eval")]
 use crate::stateful::json_stateful_is_authorized_partial;
+use crate::stateful::{json_stateful_is_authorized, json_stateful_validate_entities};
 use crate::tpe::{json_type_aware_partial_is_authorized, json_type_aware_partial_reauthorize};
 use cedar_policy::entities_errors::EntitiesError;
 #[cfg(feature = "partial-eval")]
@@ -66,6 +66,7 @@ const V0_VALIDATE_OP: &str = "ValidateOperation";
 const V0_VALIDATE_LEVEL_OP: &str = "ValidateWithLevelOperation";
 const V0_VALIDATE_ENTITIES: &str = "ValidateEntities";
 const V0_STATEFUL_AUTH_OP: &str = "StatefulAuthorizationOperation";
+const V0_STATEFUL_VALIDATE_ENTITIES: &str = "StatefulValidateEntities";
 #[cfg(feature = "partial-eval")]
 const V0_STATEFUL_AUTH_PARTIAL_OP: &str = "StatefulAuthorizationPartialOperation";
 const V0_AUTH_TYPE_AWARE_PARTIAL_OP: &str = "AuthorizationTypeAwarePartialOperation";
@@ -345,6 +346,7 @@ pub(crate) fn call_cedar(call: &str, input: &str) -> String {
         V0_VALIDATE_ENTITIES => json_validate_entities(&input),
         V0_VALIDATE_LEVEL_OP => validate_with_level_json_str(input),
         V0_STATEFUL_AUTH_OP => json_stateful_is_authorized(input),
+        V0_STATEFUL_VALIDATE_ENTITIES => json_stateful_validate_entities(input),
         #[cfg(feature = "partial-eval")]
         V0_STATEFUL_AUTH_PARTIAL_OP => json_stateful_is_authorized_partial(input),
         _ => {
@@ -383,7 +385,16 @@ pub fn validate_entities(input: &str) -> serde_json::Result<Answer> {
         },
     };
 
-    match CedarEntities::from_json_value(validate_entity_call.entities, Some(&schema)) {
+    Ok(validate_entities_against(
+        validate_entity_call.entities,
+        &schema,
+    ))
+}
+
+/// Validate entities against an already parsed schema. Shared by the uncached `ValidateEntities` and
+/// the cached `StatefulValidateEntities`, so that both report exactly the same errors.
+pub(crate) fn validate_entities_against(entities: Value, schema: &Schema) -> Answer {
+    match CedarEntities::from_json_value(entities, Some(schema)) {
         Err(error) => {
             // Unwrap only the variants whose own `Display` impl summarizes instead of
             // delegating, so the caller keeps the specific inner diagnostic. The rest
@@ -396,11 +407,11 @@ pub fn validate_entities(input: &str) -> serde_json::Result<Answer> {
                 EntitiesError::InvalidEntity(err) => err.to_string(),
                 err => err.to_string(),
             };
-            Ok(Answer::fail_bad_request(vec![err_message]))
+            Answer::fail_bad_request(vec![err_message])
         }
-        Ok(_entities) => Ok(Answer::Success {
+        Ok(_entities) => Answer::Success {
             result: "null".to_string(),
-        }),
+        },
     }
 }
 

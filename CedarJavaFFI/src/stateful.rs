@@ -36,7 +36,8 @@ use cedar_policy::{PolicySet, Request, Schema};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::interface::{AUTHORIZER, CACHED_POLICY_SETS, CACHED_SCHEMAS};
+use crate::answer::Answer;
+use crate::interface::{validate_entities_against, AUTHORIZER, CACHED_POLICY_SETS, CACHED_SCHEMAS};
 
 /// The policy set and optional schema a stateful call refers to.
 struct Cached {
@@ -154,6 +155,32 @@ fn stateful_is_authorized(call: StatefulAuthCall) -> AuthorizationAnswer {
         },
         _ => failure(details(errs)),
     }
+}
+
+/// Entity validation against a cached schema.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatefulValidateEntitiesCall {
+    preparsed_schema_name: String,
+    entities: Value,
+}
+
+/// Entity validation against a cached schema. Returns the same JSON as `ValidateEntities`. A cache
+/// miss is an internal failure carrying the same message as the authorization operations, which the
+/// Java layer matches to fall back to `ValidateEntities`.
+pub(crate) fn json_stateful_validate_entities(input: &str) -> serde_json::Result<String> {
+    let call: StatefulValidateEntitiesCall = serde_json::from_str(input)?;
+    let answer = match CACHED_SCHEMAS
+        .get(&call.preparsed_schema_name)
+        .map(|entry| Arc::clone(entry.value()))
+    {
+        Some(schema) => validate_entities_against(call.entities, &schema),
+        None => Answer::fail_internally(format!(
+            "preparsed schema '{}' not found",
+            call.preparsed_schema_name
+        )),
+    };
+    serde_json::to_string(&answer)
 }
 
 /// The partial stateful call. An absent principal, action or resource is unknown, as in
@@ -424,6 +451,81 @@ mod tests {
             errors(&answer)[0]["message"],
             "preparsed policy set 'stateful-test-never-cached' not found"
         );
+    }
+
+    mod validate_entities {
+        use super::*;
+
+        /// Run `ValidateEntities` with the schema inline and `StatefulValidateEntities` with the
+        /// cached schema, on the same entities.
+        fn both(test: &str, entities: Value) -> (Value, Value) {
+            let (_, schema_name) = cache(test);
+            let stateless = json!({
+                "schema": serde_json::to_value(FfiSchema::Cedar(SCHEMA.into())).unwrap(),
+                "entities": entities,
+            });
+            let stateful = json!({ "preparsedSchemaName": schema_name, "entities": entities });
+            let parse = |s: String| serde_json::from_str::<Value>(&s).unwrap();
+            (
+                parse(call_cedar("ValidateEntities", &stateless.to_string())),
+                parse(call_cedar(
+                    "StatefulValidateEntities",
+                    &stateful.to_string(),
+                )),
+            )
+        }
+
+        #[test]
+        fn valid_entities_match_stateless() {
+            let (stateless, stateful) = both(
+                "validate_ok",
+                json!([
+                    entity("NS::User", "u1", json!({ "tenantId": "t1" })),
+                    entity("NS::Field", "f1", json!({ "tenantId": "t1" })),
+                ]),
+            );
+            assert_eq!(stateful["success"], "true", "{stateful}");
+            assert_eq!(stateless, stateful);
+        }
+
+        #[test]
+        fn invalid_entities_match_stateless() {
+            for (name, entities) in [
+                ("missing", json!([entity("NS::Field", "f1", json!({}))])),
+                (
+                    "unknown",
+                    json!([entity(
+                        "NS::User",
+                        "u1",
+                        json!({ "tenantId": "t1", "x": 1 })
+                    )]),
+                ),
+                (
+                    "mistyped",
+                    json!([entity("NS::User", "u1", json!({ "tenantId": 1 }))]),
+                ),
+                ("undeclared", json!([entity("NS::Nope", "n1", json!({}))])),
+            ] {
+                let (stateless, stateful) = both(&format!("validate_{name}"), entities);
+                assert_eq!(stateful["success"], "false", "{name}: {stateful}");
+                assert_eq!(stateful["isInternal"], false, "{name}: {stateful}");
+                assert_eq!(stateless, stateful, "{name}");
+            }
+        }
+
+        #[test]
+        fn cache_miss() {
+            let call =
+                json!({ "preparsedSchemaName": "stateful-test-never-cached", "entities": [] });
+            let answer: Value =
+                serde_json::from_str(&call_cedar("StatefulValidateEntities", &call.to_string()))
+                    .unwrap();
+            assert_eq!(answer["isInternal"], true, "{answer}");
+            assert_eq!(
+                answer["errors"],
+                json!(["preparsed schema 'stateful-test-never-cached' not found"])
+            );
+        }
     }
 
     #[cfg(feature = "partial-eval")]

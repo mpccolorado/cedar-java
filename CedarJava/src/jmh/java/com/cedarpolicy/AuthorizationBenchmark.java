@@ -18,6 +18,7 @@ package com.cedarpolicy;
 
 import com.cedarpolicy.model.AuthorizationRequest;
 import com.cedarpolicy.model.AuthorizationResponse;
+import com.cedarpolicy.model.EntityValidationRequest;
 import com.cedarpolicy.model.PartialAuthorizationRequest;
 import com.cedarpolicy.model.PartialAuthorizationResponse;
 import com.cedarpolicy.model.ValidationRequest;
@@ -45,6 +46,7 @@ import org.openjdk.jmh.annotations.Warmup;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Optional;
 import java.util.Set;
@@ -95,6 +97,10 @@ public class AuthorizationBenchmark {
     private PartialAuthorizationRequest partialLargeRequestCached;
     private PartialAuthorizationRequest partialSmallRequest;
 
+    // Entity validation against the large schema
+    private EntityValidationRequest entityValidationRequest;
+    private EntityValidationRequest entityValidationRequestCached;
+
     // Validation
     private ValidationRequest validationRequest;
 
@@ -125,6 +131,12 @@ public class AuthorizationBenchmark {
 
         setUpPartialScenario();
         checkPartialScenario();
+
+        entityValidationRequest = new EntityValidationRequest(largeSchemaUncached, new ArrayList<>(largeEntities));
+        entityValidationRequestCached = new EntityValidationRequest(largeSchema, new ArrayList<>(largeEntities));
+        // Throws if the entities do not conform, so a failing benchmark cannot pass for a fast one
+        uncachedValidateEntitiesLarge();
+        cachedValidateEntitiesLarge();
     }
 
     /** A failure answer is cheap to produce, so a benchmark that silently fails would report a misleading speedup. */
@@ -413,6 +425,18 @@ public class AuthorizationBenchmark {
     @Benchmark
     public PartialAuthorizationResponse cachedPartialLargeWithSchema() throws AuthException {
         return engine.isAuthorizedPartial(partialLargeRequestCached, largePolicySetCached, largeEntities);
+    }
+
+    // --- Entity validation (large schema, large entities) ---
+
+    @Benchmark
+    public void uncachedValidateEntitiesLarge() throws AuthException {
+        engine.validateEntities(entityValidationRequest);
+    }
+
+    @Benchmark
+    public void cachedValidateEntitiesLarge() throws AuthException {
+        engine.validateEntities(entityValidationRequestCached);
     }
 
     // --- Validation ---

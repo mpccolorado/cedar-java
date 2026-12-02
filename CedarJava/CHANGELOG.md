@@ -2,6 +2,7 @@
 
 ## Unreleased
 * `isAuthorizedPartial` now uses the cached (stateful) path when the policy set, and any schema, have been cached with `cache()`, so they are no longer serialized and parsed on every call [#380](https://github.com/cedar-policy/cedar-java/issues/380)
+* `validateEntities` now uses the cached schema when the schema has been cached with `cache()`, instead of serializing and parsing it on every call. Added `EntityValidationRequest.getSchema()` and `getEntities()` [#383](https://github.com/cedar-policy/cedar-java/issues/383)
 * Bugfix: the cached `isAuthorized` path now returns the same detailed errors as the uncached one, including the cause chain, `help`, `code`, source locations and `related` errors [#379](https://github.com/cedar-policy/cedar-java/issues/379)
 * Bugfix: when a cache entry is missing, `isAuthorized` falls back to the uncached path instead of returning a `preparsed policy set '…' not found` failure
 
